@@ -27,6 +27,12 @@ PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
 PUSHOVER_USER_KEY = os.getenv("PUSHOVER_USER_KEY", "ucoe55pwzhquykqp7s86af4q31u2xt")
 PUSHOVER_API_TOKEN = os.getenv("PUSHOVER_API_TOKEN")
 
+# Discord
+DISCORD_WEBHOOK_URL = os.getenv(
+    "DISCORD_WEBHOOK_URL",
+    "https://discord.com/api/webhooks/1437220976591900722/p6ZnWyKj8_HUlcMV071lYVxs1jcx8BKDSOIwAAhGYSAx4iKBhnCcdS031riSHqZWQkMc"
+)
+
 # Alert thresholds (Bz in nT, negative = southward = good for aurora)
 BZ_ALERT_THRESHOLD = float(os.getenv("BZ_ALERT_THRESHOLD", "-10"))  # Default: -10 nT
 BZ_STRONG_THRESHOLD = float(os.getenv("BZ_STRONG_THRESHOLD", "-15"))  # Strong storm
@@ -110,6 +116,49 @@ async def send_pushover(message: str, title: str, priority: int = 2) -> dict:
         return response.json()
 
 
+async def send_discord(message: str, title: str, level: str = "moderate") -> dict:
+    """Send Discord webhook notification."""
+    if not DISCORD_WEBHOOK_URL:
+        print(f"[DISCORD] {title}: {message} (Discord not configured)")
+        return {"status": "skipped", "reason": "no_webhook"}
+
+    # Color based on alert level
+    colors = {
+        "minor": 0xFFFF00,    # Yellow
+        "moderate": 0xFF8C00,  # Orange
+        "strong": 0xFF0000,    # Red
+        "major": 0x8B0000,     # Dark red
+        "test": 0x00FF00,      # Green
+    }
+
+    payload = {
+        "embeds": [{
+            "title": title,
+            "description": message,
+            "color": colors.get(level, 0x00FF00),
+            "footer": {"text": "BZ Alert - Aurora Monitoring"},
+            "timestamp": datetime.utcnow().isoformat(),
+        }]
+    }
+
+    async with httpx.AsyncClient() as client:
+        response = await client.post(DISCORD_WEBHOOK_URL, json=payload)
+        return {"status": "sent", "code": response.status_code}
+
+
+async def send_all_notifications(message: str, title: str, priority: int, level: str):
+    """Send to all configured notification channels."""
+    results = {}
+
+    # Pushover
+    results["pushover"] = await send_pushover(message, title, priority)
+
+    # Discord
+    results["discord"] = await send_discord(message, title, level)
+
+    return results
+
+
 async def check_and_alert():
     """Check Bz and send alert if threshold crossed."""
     global last_alert_time, last_bz_value
@@ -151,9 +200,9 @@ async def check_and_alert():
         else:
             message += "Minor activity - Check high latitude cams."
 
-        result = await send_pushover(message, title, priority=priority_map.get(level, 1))
+        results = await send_all_notifications(message, title, priority_map.get(level, 1), level)
         last_alert_time = datetime.utcnow()
-        print(f"  Alert sent: {result}")
+        print(f"  Alerts sent: {results}")
 
     except Exception as e:
         print(f"Error checking Bz: {e}")
@@ -213,13 +262,14 @@ async def status() -> BzStatus:
 
 @app.post("/test")
 async def test_alert():
-    """Send a test notification (high priority, not emergency)."""
-    result = await send_pushover(
+    """Send a test notification to all channels."""
+    results = await send_all_notifications(
         message=f"Test alert from BZ Alert.\nCurrent threshold: {BZ_ALERT_THRESHOLD} nT",
         title="🧪 BZ Alert Test",
-        priority=1
+        priority=1,
+        level="test"
     )
-    return {"status": "sent", "result": result}
+    return {"status": "sent", "results": results}
 
 
 @app.post("/check")
